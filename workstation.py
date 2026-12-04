@@ -1,8 +1,10 @@
 """Dedicated CT review window running on the 3D Slicer engine."""
 
 import faulthandler
+from hashlib import file_digest
 import json
 import os
+import platform
 import sys
 import traceback
 from html import escape
@@ -14,12 +16,15 @@ import slicer
 import vtk
 from vtk.util.numpy_support import vtk_to_numpy
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+ASSETS = Path(__file__).resolve().parent
+sys.path.insert(0, str(ASSETS / "tools"))
+sys.path.insert(0, str(ASSETS / "vendor" / platform.machine()))
 from artery_landmarks import ArteryMap, VesselLabels, course_frames
 from artery_picking import ArteryPicker
 from branch_unfold import UnfoldPanel, explore_routes, mapped_route, sample_strip
 from lung_cutaway import LungCutaway
 from spotlight_comparison import SpotlightComparison
+from trace_review import TraceReview
 
 SUPPORT = Path(
     os.environ.get(
@@ -293,6 +298,9 @@ class Workstation:
         row.addSpacing(10)
         self.unfold_panel = UnfoldPanel(self.slider, self.scroll_branch, self.choose_explore_branch)
         col.insertWidget(col.indexOf(viewbox) + 1, self.unfold_panel.widget)
+        trace_bar, _ = bar("navigation")
+        col.insertWidget(col.indexOf(viewbox) + 1, trace_bar)
+        self.trace_review = TraceReview(self, trace_bar)
         self.status = label("Loading study…", "muted")
         row.addWidget(self.status)
         self.shortcuts = []
@@ -370,6 +378,10 @@ class Workstation:
         self.follow_button = menu_action(self.tools, "Follow selected branch", self.toggle_follow, check=True)
         self.follow_button.setEnabled(False)
         self.edit_action = menu_action(self.tools, "Edit outlines", lambda: self.mode("Paint"))
+        self.trace_action = menu_action(self.tools, "Trace artery", lambda: self.trace_review.begin())
+        self.trace_action.setEnabled(False)
+        self.aanet_menu = self.tools.addMenu("Experimental clot detector")
+        self.aanet_menu.setEnabled(False)
         self.tools.addSeparator()
         display = self.tools.addMenu("Display")
         self.layer = display.addMenu("Review layer")
@@ -501,6 +513,84 @@ class Workstation:
             self.analyze.setEnabled(True)
             self.cases.setEnabled(True)
 
+    def populate_aanet(self):
+        self.aanet_menu.clear()
+        self.aanet_run = menu_action(self.aanet_menu, "Run on this scan", self.run_aanet)
+        self.aanet_run.setEnabled(not self.worker)
+        result_file = self.root / "aanet-review.json"
+        if not result_file.is_file():
+            return
+        try:
+            result = json.loads(result_file.read_text())
+            paths = ["ct.nii.gz", "vessels/lung_arteries.nii.gz"]
+            if (self.root / "vessels/lung_veins.nii.gz").is_file():
+                paths.append("vessels/lung_veins.nii.gz")
+            binding = {}
+            for name in paths:
+                with (self.root / name).open("rb") as stream:
+                    binding[name] = file_digest(stream, "sha256").hexdigest()
+            if result["version"] != 1 or result["source"] != binding:
+                return
+            points = [item["ijk"] for item in result["marks"]]
+            dims = self.vol.GetImageData().GetDimensions()
+            if any(len(p) != 3 or any(type(i) is not int or i < 0 or i >= n
+                                     for i, n in zip(p, dims)) for p in points):
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        self.aanet_menu.addSeparator()
+        if not points:
+            self.aanet_menu.addAction("No alerts").setEnabled(False)
+        for index, point in enumerate(points, 1):
+            image = self.meta["slices"][point[2]]["instance"]
+            menu_action(self.aanet_menu, f"Alert {index} · Image {image}",
+                        lambda p=point: self.jump((self.aff @ np.r_[p, 1])[:3], 110, True))
+
+    def run_aanet(self):
+        if not self.ready or self.worker or not self.save():
+            return
+        runtime = SUPPORT / "AANet"
+        python = runtime / "python/bin/python"
+        if not python.is_file():
+            self.status.setText("Install the optional detector with tools/install_aanet.sh.")
+            return
+        self.worker = qt.QProcess(self.window)
+        self.aanet_run.setEnabled(False)
+        self.analyze.setEnabled(False)
+        self.cases.setEnabled(False)
+        self.status.setText("Running AANet locally…")
+        self.worker.setProcessChannelMode(qt.QProcess.MergedChannels)
+        environment = qt.QProcessEnvironment.systemEnvironment()
+        for key in ("PYTHONHOME", "PYTHONPATH", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__",
+                    "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH"):
+            environment.remove(key)
+        environment.insert("OPENBLAS_NUM_THREADS", "1")
+        self.worker.setProcessEnvironment(environment)
+        self.worker.connect("finished(int,QProcess::ExitStatus)", self.aanet_done)
+        self.worker.connect("errorOccurred(QProcess::ProcessError)", self.aanet_error)
+        self.worker.start(str(python), [str(ASSETS / "tools/run_aanet.py"), str(runtime), str(self.root)])
+
+    def aanet_error(self, error):
+        if self.worker and error == qt.QProcess.FailedToStart:
+            self.aanet_done(1, None)
+
+    def aanet_done(self, code, state):
+        if not self.worker:
+            return
+        worker, self.worker = self.worker, None
+        data = worker.readAllStandardOutput().data()
+        output = (data.decode(errors="replace") if isinstance(data, bytes) else str(data)).strip()
+        if output:
+            log(output)
+        worker.deleteLater()
+        self.analyze.setEnabled(True)
+        self.cases.setEnabled(True)
+        self.populate_aanet()
+        if code:
+            self.status.setText("AANet failed. See workstation.log.")
+        else:
+            self.status.setText(output.splitlines()[-1] if output else "AANet finished.")
+
     def toggle_reference(self):
         if not self.ready:
             return
@@ -577,6 +667,9 @@ class Workstation:
                 self.layer_actions[int(self.reviewed)].setChecked(True)
 
     def load(self, dest, reviewed=None, *, reuse_study=False):
+        self.trace_review.clear()
+        if not reuse_study:
+            self.trace_review.tracer = None
         self.exit_comparison()
         self.exit_cutaway()
         if self.cutaway is not None and not reuse_study:
@@ -718,6 +811,10 @@ class Workstation:
         self.slider.blockSignals(False)
         self.dirty = False
         self.ready = True
+        has_artery = "artery" in self.vessel_labels.masks
+        self.trace_action.setEnabled(has_artery)
+        self.aanet_menu.setEnabled(has_artery)
+        self.populate_aanet()
         self.cutaway_button.setEnabled(True)
         self.obs = sg.AddObserver(
             slicer.vtkSegmentation.SourceRepresentationModified, self.modified
@@ -979,6 +1076,8 @@ class Workstation:
         return self.active_route is not None
 
     def start_route_scroll(self):
+        if self.trace_review.row.isVisible():
+            return False
         guide = self.active_guide if self.ready else None
         if (
             not self.free_scroll
@@ -1087,7 +1186,9 @@ class Workstation:
         self.show_anatomy(self.focus, self.active_guide)
 
     def exit_interaction(self):
-        if self.in_comparison:
+        if self.trace_review.row.isVisible():
+            self.trace_review.clear()
+        elif self.in_comparison:
             self.exit_comparison()
         elif self.in_cutaway:
             if not self.cutaway.close_spotlight():
@@ -1667,6 +1768,8 @@ class Workstation:
         if np.any(ijk < 0) or np.any(
             ijk > np.asarray(self.vol.GetImageData().GetDimensions()) - 1
         ):
+            return
+        if self.trace_review.click(ijk):
             return
         if self.vessel_labels.at(ijk) != "artery" or not self.pick_subsegmental(ras[:3], surface=True):
             self.jump(ras[:3], mark=True)
