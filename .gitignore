@@ -33,3 +33,6 @@ artery-landmarks.json
 anatomy-pins.json
 image-review.json
 artery-ras.vtp
+aanet-review.json
+*.pth
+*.pt

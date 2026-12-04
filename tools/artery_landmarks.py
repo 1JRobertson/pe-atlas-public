@@ -10,6 +10,16 @@ from uuid import uuid4
 import numpy as np
 
 
+def clip_native_roundoff(points, dimensions):
+    """Canonicalize numerical roundoff at native grid bounds."""
+    upper = np.asarray(dimensions) - 1
+    tolerance = 1e-6
+    if (points.shape[-1:] != (3,) or not np.isfinite(points).all()
+        or np.any(points < -tolerance) or np.any(points > upper + tolerance)):
+        return None
+    return np.clip(points, 0, upper)
+
+
 def course_frames(points, previous=None):
     """Return a centered plane across the local course at each scroll position."""
     segments = np.diff(points, axis=0)
@@ -257,6 +267,34 @@ class VesselLabels:
             if bits[z, y, x // 8] & (1 << (x % 8))
         ]
         return hits[0] if len(hits) == 1 else None
+
+    def exclusive_artery(self, ijk):
+        """Sample the artery mask while excluding overlaps with the vein mask."""
+        x, y, z = np.rint(ijk).astype(int).reshape(-1, 3).T
+        depth, height, width = self.shape
+        inside = (0 <= x) & (x < width) & (0 <= y) & (y < height) & (0 <= z) & (z < depth)
+        valid = np.zeros(len(x), dtype=bool)
+        x, y, z = x[inside], y[inside], z[inside]
+        bits = 1 << (x % 8)
+        index = z, y, x // 8
+        valid[inside] = (self.masks["artery"][index] & bits) != 0
+        if "vein" in self.masks:
+            valid[inside] &= (self.masks["vein"][index] & bits) == 0
+        return valid.reshape(ijk.shape[:-1])
+
+    def artery_volume(self):
+        artery = self.masks.get("artery")
+        if artery is None:
+            return None
+        vein = self.masks.get("vein")
+        if vein is not None:
+            artery = artery & ~vein
+        return np.unpackbits(artery, axis=2, count=self.shape[2], bitorder="little") != 0
+
+    def has_vein_centers(self, ijk):
+        """Check integer native grid centers, including artery and vein overlaps."""
+        x, y, z = ijk.T
+        return bool(np.any(self.masks["vein"][z, y, x // 8] & (1 << (x % 8))))
 
     def arterial_profile(self, ijk):
         """Return the connected axial artery mask at the guide, and its I/J origin."""
