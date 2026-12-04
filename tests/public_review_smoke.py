@@ -73,7 +73,10 @@ def check():
         result_file = app.root / "aanet-review.json"
         assert result_file.stat().st_mtime_ns > previous_result_time, app.status.text
         result = json.loads(result_file.read_text())
-        assert result["version"] == 1
+        assert result["version"] == 2
+        output = (support / "workstation.log").read_text()
+        assert "source checks and reranking kept" in output
+        assert "small-clot search is checking" in output
         actions = [a for a in app.aanet_menu.actions() if a.text.startswith("Alert ")]
         assert len(actions) == len(result["marks"])
         if actions:

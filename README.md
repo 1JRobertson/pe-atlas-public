@@ -70,12 +70,16 @@ To run on another prepared study, supply a native-grid `ct.nii.gz`, its
 vein check. The public app's **Analyze CT** command prepares the standard review
 layers for a registered study. An artery mask is required for both detectors.
 
-The optional detector combines AANet candidates with Atlas's frozen source
-checks using artery, vein, CT intensity, and appearance evidence. This public
-build packages the source-score stage. The additional learned reranking and
-tiny-clot search used in later development replays require separate
-validation and packaging. The demo is a software check and supplies no
-estimate of real-world recall or false alarms.
+The detector checks AANet's candidates using the original CT and vessel
+maps. It can keep one additional alert after reranking. It also searches the
+native CT for small defects and checks for a bright, connected stretch of
+artery between two candidates before adding an alert. It skips candidates
+near existing alerts.
+
+This builds the candidate lists from each new scan. The earlier 58-hit
+development replay used saved AANet outputs and reused a separate research
+queue for the small-clot pair search on two scans. That figure describes that
+replay. The public demo verifies installation and source-image jumps.
 
 ## Detector limits
 
@@ -107,3 +111,9 @@ projects retain their own licenses. The optional
 are fetched directly from the authors' repository. GitHub lists Apache 2.0 for
 that repository, and the pinned tree contains no license file. Confirm the terms
 with the authors before redistributing those assets.
+
+The two optional Atlas model files contain trained parameters and
+normalization values. Training used research data from
+[RSPECT](https://registry.opendata.aws/rsna-pulmonary-embolism-detection/),
+[CAD-PE](https://arxiv.org/abs/2003.13440), and
+[READ-PE](https://doi.org/10.6084/m9.figshare.c.6033134.v1).

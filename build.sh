@@ -19,11 +19,11 @@ if [[ ! -d "$vendor/scikit_image-0.25.2.dist-info" || ! -d "$vendor/lazy_loader-
 fi
 cp workstation.py "$assets/"
 cp tools/artery_landmarks.py tools/artery_picking.py tools/arterial_evidence.py tools/appearance.py tools/branch_unfold.py tools/forest.py tools/grid.py tools/lung_cutaway.py tools/prepare_case.py tools/spotlight_comparison.py "$assets/tools/"
-cp tools/{aanet_cpu,artery_graph,artery_trace,cpu_convolution,distal_tip_trace,distal_waypoint,run_aanet,trace_review}.py "$assets/tools/"
+cp tools/{aanet_cpu,arterial_patches,artery_graph,artery_trace,cpu_convolution,distal_tip_trace,distal_waypoint,native_proposals,run_aanet,trace_review}.py "$assets/tools/"
 clang -O3 -dynamiclib -arch x86_64 -arch arm64 tools/forest.c -o "$assets/tools/libforest.dylib"
 cp README.md LICENSE "$assets/"
 cp tests/fumpe-results.json tests/anatomy-results.json "$assets/tests/"
-cp models/appearance.npz "$assets/models/"
+cp models/{appearance,atlas-native-proposals,atlas-arterial-patches}.npz "$assets/models/"
 clang -O2 launcher.c -o "$contents/MacOS/PEAtlas"
 plist="$contents/Info.plist"
 /usr/bin/plutil -create xml1 "$plist"

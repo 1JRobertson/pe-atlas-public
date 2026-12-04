@@ -1,4 +1,4 @@
-"""Run the released AANet weights with Atlas's frozen source-evidence score."""
+"""Run AANet, re-rank its alerts, and search the native CT with Atlas."""
 
 import argparse
 import fcntl
@@ -11,6 +11,7 @@ from urllib.request import urlopen
 
 import numpy as np
 from scipy import ndimage
+from scipy.spatial import cKDTree
 from scipy.special import logit
 import SimpleITK as sitk
 
@@ -25,7 +26,14 @@ ASSETS = {
 }
 PATCH = 128
 OVERLAP = 32
-VERSION = 1
+VERSION = 2
+SOURCE_CUTOFF = 5.600680100025001
+RERANK_CUTOFF = 0.05858025643621323
+RERANK_WEIGHTS = np.array([
+    .4607167699291742, 1.991905827855471, -1.786007704957018, -.14987542244048466,
+    -.2827874122125755, .27383062429789834, .68506264542545,
+])
+RERANK_INTERCEPT = -3.6743759957939544
 
 
 def sha(path):
@@ -168,24 +176,66 @@ def source_score(probability, artery, vein, amber, hu):
     return score + .85 * artery + .5 * amber - 1.3 * vein - 1.6 * (hu < -25)
 
 
-def verify(marks, ct, artery, vein):
+def rerank_aanet(candidates, atlas_points, pitch):
+    """Keep all passing source scores and at most one separated learned alert."""
+    source_tree = cKDTree(atlas_points * pitch) if len(atlas_points) else None
+    alerts, reserve = [], []
+    for point, probability, arterial, venous, amber, hu in candidates:
+        source = source_score(probability, arterial, venous, amber, hu)
+        if source >= SOURCE_CUTOFF:
+            alerts.append({"ijk": point.tolist(), "aanetScore": probability,
+                           "atlasScore": source, "stage": "aanet-source"})
+            continue
+        distance = float(source_tree.query(point * pitch)[0]) if source_tree is not None else 20.
+        features = [logit(np.clip(probability, .001, 1. - 1.e-7)), arterial,
+                    venous, hu < -25., amber, min(distance, 20.) / 10.,
+                    np.clip(hu, -100., 500.) / 300.]
+        score = float(RERANK_WEIGHTS @ features + RERANK_INTERCEPT)
+        if score >= RERANK_CUTOFF:
+            reserve.append((score, point, probability))
+
+    for score, point, probability in sorted(reserve, key=lambda item: -item[0]):
+        if all(np.linalg.norm((point - alert["ijk"]) * pitch) >= 5. for alert in alerts):
+            alerts.append({"ijk": point.tolist(), "aanetScore": probability,
+                           "atlasScore": score, "stage": "aanet-rerank"})
+            break
+    return alerts
+
+
+def improve(marks, ct, artery, vein):
+    from arterial_patches import add_pair, score_patches
+    from native_proposals import slice_proposals, wide_proposals
     from prepare_case import flag
 
-    if not marks:
-        return []
+    pitch = np.asarray(ct.GetSpacing())
     source = sitk.GetArrayViewFromImage(ct)
-    arterial = sitk.GetArrayViewFromImage(artery)
-    venous = sitk.GetArrayViewFromImage(vein) if vein is not None else None
-    amber, _ = flag(source, arterial != 0, np.asarray(ct.GetSpacing())[::-1])
-    accepted = {}
+    a = sitk.GetArrayViewFromImage(artery)
+    v = sitk.GetArrayViewFromImage(vein) if vein is not None else None
+    amber, components = flag(source, a != 0, pitch[::-1])
+    exclusive = a != 0
+    if v is not None:
+        exclusive &= v == 0
+    atlas_points = slice_proposals(source, exclusive, amber, pitch[::-1])
+    candidates = []
+    seen = set()
     for xyz, probability in marks:
+        if xyz in seen:
+            continue
+        seen.add(xyz)
         zyx = xyz[::-1]
-        is_vein = venous is not None and bool(venous[zyx])
-        is_artery = bool(arterial[zyx]) and not is_vein
-        score = source_score(probability, is_artery, is_vein, bool(amber[zyx]), source[zyx])
-        if score >= 5.600680100025001 and xyz not in accepted:
-            accepted[xyz] = {"ijk": list(xyz), "aanetScore": probability, "atlasScore": score}
-    return list(accepted.values())
+        candidates.append((np.asarray(xyz), probability, bool(exclusive[zyx]),
+                           v is not None and bool(v[zyx]), bool(amber[zyx]), float(source[zyx])))
+    alerts = rerank_aanet(candidates, atlas_points, pitch)
+    print(f"AANet source checks and reranking kept {len(alerts)} alerts", flush=True)
+
+    wide = wide_proposals(source, exclusive, amber, pitch[::-1])
+    centers = np.asarray([item["centerIJK"] for item in components], dtype=int).reshape(-1, 3)
+    points = np.unique(np.concatenate((atlas_points, wide, centers)), axis=0)
+    print(f"Atlas small-clot search is checking {len(points)} native candidates", flush=True)
+    volumes = (source.T, a.T, v.T if v is not None else None)
+    scores = score_patches(volumes, points, pitch)
+    add_pair(alerts, volumes, points, scores, pitch)
+    return alerts
 
 
 def run(runtime, case):
@@ -201,10 +251,10 @@ def run(runtime, case):
     ct, artery, *veins = map(lambda path: sitk.ReadImage(str(path)), files)
     if ct.GetDimension() != 3 or any(not aligned(ct, mask) for mask in (artery, *veins)):
         raise ValueError("The artery and vein masks must use the same grid as the CT.")
-    marks = verify(predict(ct, artery, runtime), ct, artery, veins[0] if veins else None)
+    marks = improve(predict(ct, artery, runtime), ct, artery, veins[0] if veins else None)
     if any(sha(case / name) != digest for name, digest in binding.items()):
         raise ValueError("The CT or vessel masks changed during analysis.")
-    result = {"version": VERSION, "detector": f"aanet-{REVISION[:7]}-atlas-source-score",
+    result = {"version": VERSION, "detector": f"aanet-{REVISION[:7]}-atlas-native-review",
               "source": binding, "veinMap": bool(veins), "marks": marks}
     with NamedTemporaryFile("w", dir=case, delete=False) as stream:
         pending = Path(stream.name)

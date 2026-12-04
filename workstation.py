@@ -529,7 +529,7 @@ class Workstation:
             for name in paths:
                 with (self.root / name).open("rb") as stream:
                     binding[name] = file_digest(stream, "sha256").hexdigest()
-            if result["version"] != 1 or result["source"] != binding:
+            if result["version"] != 2 or result["source"] != binding:
                 return
             points = [item["ijk"] for item in result["marks"]]
             dims = self.vol.GetImageData().GetDimensions()
