@@ -4,6 +4,10 @@
 
 PE Atlas links a 3D pulmonary artery surface to the original axial CT and a coronal reformat, runs locally on top of [3D Slicer](https://www.slicer.org/), and keeps scans and model outputs on your machine.
 
+![PE Atlas 3D artery fly-through showing linked 3D pulmonary tree, axial CT, perpendicular cross-section, and straightened 305 mm vessel scrub bar](demo/artery-flythrough.gif)
+
+*Synchronized 3D artery fly-through from the pulmonary trunk into a distal posterior basal branch, linking the 3D centerline to the source axial CT, perpendicular cross-section, and straightened longitudinal scrub bar. [Watch full-resolution MP4 (1360×850, 24 fps)](https://github.com/1JRobertson/pe-atlas-public/releases/download/research-v1/artery-flythrough.mp4).*
+
 > **Scope & limits:** PE Atlas is a **research workstation and model-audit tool**—not a clinical diagnostic device, and **not** a standalone competitive original PE neural network. Most detection strength in the optional combined runner comes from plugging in an external published model ([AANet](https://github.com/guojiajeremy/AANet)) and checking/reranking its alerts against the native CT and vessel masks. Standalone heuristics, a compact 3D CNN pilot, and tiny-clot transfer limits are documented candidly below.
 
 ## What the workstation does
